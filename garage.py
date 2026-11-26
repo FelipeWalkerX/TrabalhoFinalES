@@ -239,22 +239,59 @@ def _resumir_conteudo(conteudo, notas):
     )
 
 
-def gerar_recomendacao(indicadores: Indicadores, *, min_avaliacoes: int = 5) -> Recomendacao:
+# ---------------------------------------------------------------------------
+# Padrão Strategy: o critério de ordenação do ranking pode ser trocado
+# ---------------------------------------------------------------------------
+
+class CriterioRanking:
+    """Interface das estratégias de ordenação do ranking
+
+    Cada estratégia diz, pela chave, quem vem primeiro. Quanto menor a chave, mais alto no ranking"""
+    nome = ""
+
+    def chave(self, resumo: ResumoConteudo, preferencias: dict[str, int]):
+        raise NotImplementedError
+
+
+class PorAceitacao(CriterioRanking):
+    #Regra padrão do projeto: maior aceitação, depois mais preferências, depois ordem alfabética
+    nome = "aceitação"
+
+    def chave(self, resumo, preferencias):
+        votos = preferencias.get(resumo.conteudo, 0)
+        return (-resumo.taxa_aceitacao, -votos, resumo.conteudo)
+
+
+class PorNotaMedia(CriterioRanking):
+    #Alternativa: maior nota média; empate pela aceitação e depois pelo nome
+    nome = "nota média"
+
+    def chave(self, resumo, preferencias):
+        return (-resumo.nota_media, -resumo.taxa_aceitacao, resumo.conteudo)
+
+
+CRITERIOS = {"aceitacao": PorAceitacao, "media": PorNotaMedia}
+
+
+def gerar_recomendacao(
+    indicadores: Indicadores,
+    *,
+    min_avaliacoes: int = 5,
+    criterio: CriterioRanking | None = None,
+) -> Recomendacao:
     """HU04: recomenda só conteúdos que atingiram o mínimo de avaliações
 
-    Ordem: maior aceitação, depois mais preferências, depois nome em ordem alfabética 
+    A ordem vem do critério escolhido (padrão: PorAceitacao, que é maior aceitação,
+    depois mais preferências, depois nome em ordem alfabética)
     Se ninguém atingir o mínimo, o status é 'dados_insuficientes', sem conteúdo e com ranking vazio"""
     if not _eh_inteiro(min_avaliacoes) or min_avaliacoes <= 0:
         raise ValueError("min_avaliacoes precisa ser um inteiro positivo")
 
+    if criterio is None:
+        criterio = PorAceitacao()
+
     elegiveis = [r for r in indicadores.conteudos if r.qtd_avaliacoes >= min_avaliacoes]
-
-    # Maior aceitação primeiro; empate: mais preferências; depois ordem alfabética
-    def criterio_ordem(resumo):
-        votos = indicadores.preferencias.get(resumo.conteudo, 0)
-        return (-resumo.taxa_aceitacao, -votos, resumo.conteudo)
-
-    ranking = sorted(elegiveis, key=criterio_ordem)
+    ranking = sorted(elegiveis, key=lambda resumo: criterio.chave(resumo, indicadores.preferencias))
 
     if not ranking:
         return Recomendacao("dados_insuficientes", None, min_avaliacoes, [])
@@ -338,6 +375,8 @@ def _ler_argumentos():
     parser.add_argument("--hora-fim", type=int, default=24, help="hora final da faixa, sem incluir (padrão 24)")
     parser.add_argument("--tv", help="analisar só uma TV, por exemplo TV1")
     parser.add_argument("--minimo", type=int, default=5, help="mínimo de avaliações para recomendar (padrão 5)")
+    parser.add_argument("--criterio", choices=sorted(CRITERIOS), default="aceitacao",
+                        help="como ordenar o ranking: aceitacao (padrão) ou media")
     parser.add_argument("--saida", help="nome base dos arquivos de saída (gera NOME.json e NOME.csv)")
     return parser.parse_args()
 
@@ -394,8 +433,9 @@ def main():
             print("Nenhuma avaliação nesse recorte.")
 
         # HU04 - recomendação
-        recomendacao = gerar_recomendacao(indicadores, min_avaliacoes=args.minimo)
-        print(f"\nRecomendação (mínimo de {recomendacao.min_avaliacoes} avaliações): ", end="")
+        criterio = CRITERIOS[args.criterio]()
+        recomendacao = gerar_recomendacao(indicadores, min_avaliacoes=args.minimo, criterio=criterio)
+        print(f"\nRecomendação por {criterio.nome} (mínimo de {recomendacao.min_avaliacoes} avaliações): ", end="")
         if recomendacao.status == "recomendado":
             print(recomendacao.conteudo.upper())
             ranking = "  ".join(f"{i}. {r.conteudo}" for i, r in enumerate(recomendacao.ranking, start=1))

@@ -18,6 +18,10 @@ from garage import (
     gerar_recomendacao,
     importar_avaliacoes,
 )
+from garage import (
+    PorAceitacao,
+    PorNotaMedia,
+)
 
 
 # Cabeçalhos escritos de novo aqui, para o teste não depender das constantes do garage.py.
@@ -386,6 +390,36 @@ class TestHU05Exportacao(ArquivosTemporarios):
         with destino_csv.open(encoding="utf-8", newline="") as arquivo:
             linhas = list(csv.reader(arquivo, delimiter=";"))
         self.assertEqual(linhas, [list(CABECALHO_SAIDA)])
+
+
+
+# ---------------------------------------------------------------------------
+# Sprint 4: testes das partes novas da refatoração
+# (os 20 testes acima não foram alterados)
+# ---------------------------------------------------------------------------
+
+class TestSprint4Strategy(unittest.TestCase):
+    def preparar(self):
+        # rock tem média maior; pop tem aceitação maior
+        return Indicadores(10, [
+            ResumoConteudo("rock", 5, 4.4, 60.0),
+            ResumoConteudo("pop", 5, 4.0, 100.0),
+        ], {"rock": 1, "pop": 1})
+
+    def test_s4_strategy_padrao_continua_sendo_aceitacao(self):
+        """Sem informar critério, o ranking continua igual ao da Sprint 3."""
+        indicadores = self.preparar()
+        sem_criterio = gerar_recomendacao(indicadores)
+        com_aceitacao = gerar_recomendacao(indicadores, criterio=PorAceitacao())
+        self.assertEqual(sem_criterio.conteudo, "pop")
+        self.assertEqual([r.conteudo for r in sem_criterio.ranking],
+                         [r.conteudo for r in com_aceitacao.ranking])
+
+    def test_s4_strategy_por_nota_media_muda_a_ordem(self):
+        """Trocando a estratégia, o mesmo dado gera outra ordem."""
+        resultado = gerar_recomendacao(self.preparar(), criterio=PorNotaMedia())
+        self.assertEqual([r.conteudo for r in resultado.ranking], ["rock", "pop"])
+        self.assertEqual(resultado.conteudo, "rock")
 
 
 if __name__ == "__main__":
