@@ -163,6 +163,18 @@ def _eh_inteiro(valor):
     return isinstance(valor, int) and not isinstance(valor, bool)
 
 
+def _validar_filtros(inicio, fim, dia_semana, hora_inicio, hora_fim):
+    #Confere se os filtros fazem sentido. Se algum estiver errado, dá ValueError
+    if inicio is not None and fim is not None and inicio >= fim:
+        raise ValueError("O início do período precisa ser antes do fim")
+    if dia_semana is not None and (not _eh_inteiro(dia_semana) or not 0 <= dia_semana <= 6):
+        raise ValueError("dia_semana precisa ser um inteiro de 0 (segunda) a 6 (domingo)")
+    if not _eh_inteiro(hora_inicio) or not _eh_inteiro(hora_fim):
+        raise ValueError("hora_inicio e hora_fim precisam ser inteiros")
+    if not 0 <= hora_inicio < hora_fim <= 24:
+        raise ValueError("A faixa de horário precisa seguir 0 <= hora_inicio < hora_fim <= 24")
+
+
 def filtrar_avaliacoes(
     avaliacoes: list[Avaliacao],
     *,
@@ -180,14 +192,7 @@ def filtrar_avaliacoes(
     Faixa que passa da meia-noite não funciona nesta versão"""
 
     # Valida os parâmetros antes de tudo, mesmo se a lista estiver vazia
-    if inicio is not None and fim is not None and inicio >= fim:
-        raise ValueError("O início do período precisa ser antes do fim")
-    if dia_semana is not None and (not _eh_inteiro(dia_semana) or not 0 <= dia_semana <= 6):
-        raise ValueError("dia_semana precisa ser um inteiro de 0 (segunda) a 6 (domingo)")
-    if not _eh_inteiro(hora_inicio) or not _eh_inteiro(hora_fim):
-        raise ValueError("hora_inicio e hora_fim precisam ser inteiros")
-    if not 0 <= hora_inicio < hora_fim <= 24:
-        raise ValueError("A faixa de horário precisa seguir 0 <= hora_inicio < hora_fim <= 24")
+    _validar_filtros(inicio, fim, dia_semana, hora_inicio, hora_fim)
 
     selecionadas = []
     for avaliacao in avaliacoes:
@@ -218,18 +223,20 @@ def calcular_indicadores(avaliacoes: list[Avaliacao]) -> Indicadores:
         if avaliacao.preferencia is not None:
             preferencias[avaliacao.preferencia] = preferencias.get(avaliacao.preferencia, 0) + 1
 
-    resumos = []
-    for conteudo, notas in notas_por_conteudo.items():
-        quantidade = len(notas)
-        aceitas = len([nota for nota in notas if nota >= 4])
-        resumos.append(ResumoConteudo(
-            conteudo=conteudo,
-            qtd_avaliacoes=quantidade,
-            nota_media=sum(notas) / quantidade,
-            taxa_aceitacao=100 * aceitas / quantidade,
-        ))
-
+    resumos = [_resumir_conteudo(conteudo, notas) for conteudo, notas in notas_por_conteudo.items()]
     return Indicadores(len(avaliacoes), resumos, preferencias)
+
+
+def _resumir_conteudo(conteudo, notas):
+    #Calcula quantidade, média e aceitação (notas 4 ou 5) de um conteúdo
+    quantidade = len(notas)
+    aceitas = len([nota for nota in notas if nota >= 4])
+    return ResumoConteudo(
+        conteudo=conteudo,
+        qtd_avaliacoes=quantidade,
+        nota_media=sum(notas) / quantidade,
+        taxa_aceitacao=100 * aceitas / quantidade,
+    )
 
 
 def gerar_recomendacao(indicadores: Indicadores, *, min_avaliacoes: int = 5) -> Recomendacao:
@@ -272,7 +279,27 @@ def exportar_relatorio(
         if destino.exists():
             raise FileExistsError(f"O arquivo {destino} já existe")
 
-    relatorio = {
+    relatorio = _montar_relatorio(indicadores, recomendacao)
+    with caminho_json.open("w", encoding="utf-8") as arquivo:
+        json.dump(relatorio, arquivo, ensure_ascii=False, indent=2)
+
+    with caminho_csv.open("w", encoding="utf-8", newline="") as arquivo:
+        escritor = csv.writer(arquivo, delimiter=";")
+        escritor.writerow(CAMPOS_RANKING_CSV)
+        for posicao, r in enumerate(recomendacao.ranking, start=1):
+            escritor.writerow([
+                posicao,
+                r.conteudo,
+                r.qtd_avaliacoes,
+                r.nota_media,
+                r.taxa_aceitacao,
+                indicadores.preferencias.get(r.conteudo, 0),
+            ])
+
+
+def _montar_relatorio(indicadores, recomendacao):
+    #Junta tudo num dicionário, que depois vira o JSON
+    return {
         "total_avaliacoes": indicadores.total_avaliacoes,
         "conteudos": [
             {
@@ -291,21 +318,6 @@ def exportar_relatorio(
         },
         "ranking": [r.conteudo for r in recomendacao.ranking],
     }
-    with caminho_json.open("w", encoding="utf-8") as arquivo:
-        json.dump(relatorio, arquivo, ensure_ascii=False, indent=2)
-
-    with caminho_csv.open("w", encoding="utf-8", newline="") as arquivo:
-        escritor = csv.writer(arquivo, delimiter=";")
-        escritor.writerow(CAMPOS_RANKING_CSV)
-        for posicao, r in enumerate(recomendacao.ranking, start=1):
-            escritor.writerow([
-                posicao,
-                r.conteudo,
-                r.qtd_avaliacoes,
-                r.nota_media,
-                r.taxa_aceitacao,
-                indicadores.preferencias.get(r.conteudo, 0),
-            ])
 
 # ---------------------------------------------------------------------------
 # Execução pelo terminal (demonstração das histórias)
