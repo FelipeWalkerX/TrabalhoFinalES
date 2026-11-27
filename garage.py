@@ -116,6 +116,145 @@ def importar_avaliacoes(caminho: str | Path) -> ResultadoImportacao:
     return ResultadoImportacao(avaliacoes, erros)
 
 
+# ---------------------------------------------------------------------------
+# Padrão Adapter: outras fontes de dados entregam o mesmo formato
+# ---------------------------------------------------------------------------
+
+class FonteAvaliacoes:
+    """Interface que o resto do sistema espera de qualquer fonte de dados
+
+    Toda fonte tem um carregar() que devolve um ResultadoImportacao
+    (avaliações válidas + erros por linha)"""
+
+    def carregar(self) -> ResultadoImportacao:
+        raise NotImplementedError
+
+
+class FormularioCSV(FonteAvaliacoes):
+    #Fonte original: o CSV do formulário do QR code, já no formato do sistema
+    def __init__(self, caminho: str | Path):
+        self.caminho = caminho
+
+    def carregar(self):
+        return importar_avaliacoes(self.caminho)
+
+
+@dataclass(frozen=True)
+class BlocoProgramacao:
+    #Um bloco de horário em que um único conteúdo ficou tocando
+    inicio: datetime
+    fim: datetime
+    tv_id: str
+    conteudo: str
+
+
+CAMPOS_PROGRAMACAO = ("inicio", "fim", "tv_id", "conteudo")
+CAMPOS_PESQUISA = ("Musica", "Mesa", "Data")
+
+
+def ler_programacao(caminho: str | Path) -> list[BlocoProgramacao]:
+    """Lê o CSV com a programação em blocos (inicio;fim;tv_id;conteudo)
+
+    Como quem preenche é o gerente, qualquer erro aqui para a leitura com ValueError"""
+    blocos = []
+    with Path(caminho).open(encoding="utf-8-sig", newline="") as arquivo:
+        leitor = csv.DictReader(arquivo, delimiter=";")
+        cabecalho = [campo.strip() for campo in (leitor.fieldnames or [])]
+        faltando = [campo for campo in CAMPOS_PROGRAMACAO if campo not in cabecalho]
+        if faltando:
+            raise ValueError("Programação sem a(s) coluna(s): " + ", ".join(faltando))
+        leitor.fieldnames = cabecalho
+
+        for numero_linha, linha in enumerate(leitor, start=2):
+            valores = {campo: (linha.get(campo) or "").strip() for campo in CAMPOS_PROGRAMACAO}
+            try:
+                inicio = datetime.strptime(valores["inicio"], "%Y-%m-%dT%H:%M:%S")
+                fim = datetime.strptime(valores["fim"], "%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                raise ValueError(f"Programação, linha {numero_linha}: data inválida")
+            conteudo = valores["conteudo"].lower()
+            if inicio >= fim:
+                raise ValueError(f"Programação, linha {numero_linha}: o início precisa ser antes do fim")
+            if conteudo not in CONTEUDOS_VALIDOS:
+                raise ValueError(f"Programação, linha {numero_linha}: conteúdo desconhecido: {valores['conteudo']}")
+            if not valores["tv_id"]:
+                raise ValueError(f"Programação, linha {numero_linha}: tv_id vazio")
+            blocos.append(BlocoProgramacao(inicio, fim, valores["tv_id"], conteudo))
+    return blocos
+
+
+class PesquisaGarageAdapter(FonteAvaliacoes):
+    """Adapta a pesquisa de satisfação que o Garage já faz para o formato do sistema
+
+    A pesquisa tem a nota da música, a mesa e a data, mas não diz o que estava tocando.
+    Isso vem da programação em blocos: a nota de quem respondeu dentro de um bloco
+    vira uma avaliação do conteúdo daquele bloco"""
+
+    def __init__(self, caminho_pesquisa: str | Path, caminho_programacao: str | Path):
+        self.caminho_pesquisa = Path(caminho_pesquisa)
+        self.caminho_programacao = caminho_programacao
+
+    def carregar(self):
+        blocos = ler_programacao(self.caminho_programacao)
+        avaliacoes = []
+        erros = []
+
+        # utf-8-sig porque o Excel costuma salvar o CSV com um caractere invisível no começo
+        with self.caminho_pesquisa.open(encoding="utf-8-sig", newline="") as arquivo:
+            leitor = csv.DictReader(arquivo, delimiter=";")
+            cabecalho = [campo.strip() for campo in (leitor.fieldnames or [])]
+            faltando = [campo for campo in CAMPOS_PESQUISA if campo not in cabecalho]
+            if faltando:
+                raise ValueError("Pesquisa sem a(s) coluna(s): " + ", ".join(faltando))
+            leitor.fieldnames = cabecalho
+
+            for numero_linha, linha in enumerate(leitor, start=2):
+                avaliacao, problema = self._converter_linha(linha, numero_linha, blocos)
+                if problema is not None:
+                    erros.append(ErroImportacao(numero_linha, problema))
+                else:
+                    avaliacoes.append(avaliacao)
+
+        return ResultadoImportacao(avaliacoes, erros)
+
+    def _converter_linha(self, linha, numero_linha, blocos):
+        #Transforma uma resposta da pesquisa numa Avaliacao, ou devolve o motivo do erro
+        texto_data = (linha.get("Data") or "").strip()
+        try:
+            data_hora = datetime.strptime(texto_data, "%d/%m/%Y %H:%M")
+        except ValueError:
+            return None, "Data inválida: " + texto_data
+
+        texto_nota = (linha.get("Musica") or "").strip()
+        if not texto_nota:
+            return None, "Musica sem nota"
+        try:
+            nota = int(texto_nota)
+        except ValueError:
+            return None, "Musica sem nota válida: " + texto_nota
+        if nota < 1 or nota > 5:
+            return None, "Musica fora de 1 a 5: " + texto_nota
+
+        blocos_no_horario = [b for b in blocos if b.inicio <= data_hora < b.fim]
+        if not blocos_no_horario:
+            return None, f"sem programação registrada em {texto_data}"
+        if len(blocos_no_horario) > 1:
+            return None, f"mais de um bloco de programação em {texto_data}"
+        bloco = blocos_no_horario[0]
+
+        mesa = (linha.get("Mesa") or "").strip() or None
+        avaliacao = Avaliacao(
+            id_resposta=f"PESQ-{numero_linha}",
+            data_hora=data_hora,
+            mesa=mesa,
+            tv_id=bloco.tv_id,
+            conteudo_exibido=bloco.conteudo,
+            nota_conteudo=nota,
+            preferencia=None,   # a pesquisa não pergunta o que o cliente queria ver
+        )
+        return avaliacao, None
+
+
 def _validar_linha(valores):
     """Monta uma Avaliacao a partir de uma linha do CSV
 
@@ -367,7 +506,9 @@ def _ler_argumentos():
     parser = argparse.ArgumentParser(
         description="Analisa as avaliações das TVs do Garage Burger e recomenda o que passar."
     )
-    parser.add_argument("arquivo", help="CSV com as respostas do formulário")
+    parser.add_argument("arquivo", help="CSV com as respostas (formulário ou pesquisa do Garage)")
+    parser.add_argument("--programacao", help="CSV com a programação em blocos; se informado, "
+                        "o arquivo é lido como a pesquisa do Garage")
     parser.add_argument("--inicio", help="data inicial, AAAA-MM-DD (entra no período)")
     parser.add_argument("--fim", help="data final, AAAA-MM-DD (não entra no período)")
     parser.add_argument("--dia", type=int, help="dia da semana: 0=segunda ... 6=domingo")
@@ -399,9 +540,14 @@ def main():
     print("=== Garage Burger - análise da programação das TVs ===\n")
 
     try:
-        # HU01 - importar e validar
-        resultado = importar_avaliacoes(args.arquivo)
-        print(f"Arquivo: {args.arquivo}")
+        # HU01 - importar e validar (a fonte muda, o resto do sistema não)
+        if args.programacao:
+            fonte = PesquisaGarageAdapter(args.arquivo, args.programacao)
+            print(f"Pesquisa do Garage: {args.arquivo} | programação: {args.programacao}")
+        else:
+            fonte = FormularioCSV(args.arquivo)
+            print(f"Arquivo: {args.arquivo}")
+        resultado = fonte.carregar()
         print(f"Respostas aceitas: {len(resultado.avaliacoes)} | linhas recusadas: {len(resultado.erros)}")
         for erro in resultado.erros:
             print(f"  - linha {erro.linha}: {erro.motivo}")

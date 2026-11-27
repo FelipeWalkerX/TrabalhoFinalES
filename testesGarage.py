@@ -19,6 +19,8 @@ from garage import (
     importar_avaliacoes,
 )
 from garage import (
+    FormularioCSV,
+    PesquisaGarageAdapter,
     PorAceitacao,
     PorNotaMedia,
 )
@@ -420,6 +422,65 @@ class TestSprint4Strategy(unittest.TestCase):
         resultado = gerar_recomendacao(self.preparar(), criterio=PorNotaMedia())
         self.assertEqual([r.conteudo for r in resultado.ranking], ["rock", "pop"])
         self.assertEqual(resultado.conteudo, "rock")
+
+
+
+class TestSprint4Adapter(ArquivosTemporarios):
+    def escrever(self, nome, texto):
+        caminho = self.pasta / nome
+        caminho.write_text(texto, encoding="utf-8")
+        return caminho
+
+    def preparar(self, linhas_pesquisa):
+        programacao = self.escrever("programacao.csv",
+            "inicio;fim;tv_id;conteudo\n"
+            "2026-11-21T19:00:00;2026-11-21T20:00:00;TV1;sertanejo\n"
+            "2026-11-21T20:00:00;2026-11-21T21:00:00;TV1;rock\n")
+        pesquisa = self.escrever("pesquisa.csv",
+            "Atendimento;Comida;Ambiente;Musica;Mesa;Data\n" + "\n".join(linhas_pesquisa) + "\n")
+        return PesquisaGarageAdapter(pesquisa, programacao)
+
+    def test_s4_adapter_usa_o_conteudo_do_bloco_do_horario(self):
+        """A nota da música vira avaliação do conteúdo que tocava naquele bloco."""
+        fonte = self.preparar([
+            "5;5;5;4;12;21/11/2026 19:30",
+            "5;5;5;2;07;21/11/2026 20:15",
+        ])
+        resultado = fonte.carregar()
+        self.assertEqual(resultado.erros, [])
+        primeira, segunda = resultado.avaliacoes
+        self.assertEqual(primeira.conteudo_exibido, "sertanejo")
+        self.assertEqual(primeira.nota_conteudo, 4)
+        self.assertEqual(primeira.mesa, "12")
+        self.assertEqual(segunda.conteudo_exibido, "rock")
+        self.assertEqual(segunda.data_hora, datetime(2026, 11, 21, 20, 15))
+
+    def test_s4_adapter_linha_sem_nota_ou_fora_dos_blocos_vira_erro(self):
+        """Resposta sem nota de música ou fora da programação é recusada sem parar a leitura."""
+        fonte = self.preparar([
+            "5;5;5;;12;21/11/2026 19:30",
+            "5;5;5;4;12;21/11/2026 22:30",
+            "5;5;5;5;12;21/11/2026 19:45",
+        ])
+        resultado = fonte.carregar()
+        self.assertEqual([a.conteudo_exibido for a in resultado.avaliacoes], ["sertanejo"])
+        self.assertEqual([e.linha for e in resultado.erros], [2, 3])
+        self.assertIn("Musica", resultado.erros[0].motivo)
+        self.assertIn("programação", resultado.erros[1].motivo)
+
+    def test_s4_adapter_resultado_funciona_no_resto_do_sistema(self):
+        """O que sai do adapter entra direto nos indicadores, sem mudar nada neles."""
+        fonte = self.preparar(["5;5;5;5;1;21/11/2026 19:10", "5;5;5;3;2;21/11/2026 19:20"])
+        indicadores = calcular_indicadores(fonte.carregar().avaliacoes)
+        self.assertEqual(indicadores.conteudos[0].conteudo, "sertanejo")
+        self.assertAlmostEqual(indicadores.conteudos[0].taxa_aceitacao, 50.0)
+
+    def test_s4_formulario_csv_da_o_mesmo_resultado_de_antes(self):
+        """A fonte original continua lendo o CSV igual ao importar_avaliacoes."""
+        caminho = self.escrever_csv([
+            ["SIM-01", "2026-10-30T19:00:00", "23", "TV1", "rock", "4", "pop"],
+        ])
+        self.assertEqual(FormularioCSV(caminho).carregar(), importar_avaliacoes(caminho))
 
 
 if __name__ == "__main__":
