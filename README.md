@@ -36,7 +36,7 @@ Para rodar os testes (Python 3.10 ou mais novo, sem instalar nada):
 python -m unittest -v testesGarage
 ```
 
-Nesta sprint os testes ainda falham, porque as funções só serão implementadas na Sprint 3.
+Na Sprint 2 os testes falhavam de propósito, porque as funções só foram implementadas na Sprint 3.
 
 
 ## Sprint 3 - Arquitetura e desenvolvimento
@@ -73,3 +73,21 @@ python garage.py dados/exemplo_avaliacoes_simuladas.csv --saida relatorio
 ```
 
 Para ver todas as opções: `python garage.py --help`.
+
+## Sprint 4 - Refatoração e padrões de projeto
+
+O `garage.py` foi refatorado em quatro passos, um commit por passo, e os 20 testes da Sprint 2 continuaram passando sem alteração. Aplicamos três padrões de projeto:
+
+| Padrão | Classes | Para quê |
+| --- | --- | --- |
+| Strategy | `CriterioRanking`, `PorAceitacao`, `PorNotaMedia` | Trocar o critério do ranking sem mexer no `gerar_recomendacao` |
+| Adapter | `FonteAvaliacoes`, `FormularioCSV`, `PesquisaGarageAdapter` | Usar a pesquisa que o Garage já faz, junto com a programação em blocos |
+| Facade | `AnalisadorProgramacao` | Rodar o fluxo inteiro com uma chamada só |
+
+As justificativas, os diagramas de classes de cada padrão e as evidências da refatoração estão em [`Documentos/Sprint_4.md`](Documentos/Sprint_4.md).
+
+```bash
+python -m unittest -v testesGarage
+python garage.py dados/exemplo_pesquisa_garage.csv --programacao dados/exemplo_programacao_blocos.csv --minimo 3
+python garage.py dados/exemplo_pesquisa_garage.csv --programacao dados/exemplo_programacao_blocos.csv --minimo 3 --criterio media
+```

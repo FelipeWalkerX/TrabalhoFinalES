@@ -19,6 +19,7 @@ from garage import (
     importar_avaliacoes,
 )
 from garage import (
+    AnalisadorProgramacao,
     FormularioCSV,
     PesquisaGarageAdapter,
     PorAceitacao,
@@ -481,6 +482,40 @@ class TestSprint4Adapter(ArquivosTemporarios):
             ["SIM-01", "2026-10-30T19:00:00", "23", "TV1", "rock", "4", "pop"],
         ])
         self.assertEqual(FormularioCSV(caminho).carregar(), importar_avaliacoes(caminho))
+
+
+
+class TestSprint4Facade(ArquivosTemporarios):
+    def preparar(self):
+        return self.escrever_csv([
+            ["SIM-01", "2026-10-30T19:00:00", "23", "TV1", "rock", "5", "pop"],
+            ["SIM-02", "2026-10-30T19:30:00", "23", "TV1", "rock", "4", ""],
+            ["SIM-03", "2026-10-30T20:30:00", "23", "TV2", "pop", "2", "rock"],
+        ])
+
+    def test_s4_facade_da_o_mesmo_resultado_das_funcoes_chamadas_uma_a_uma(self):
+        """A fachada só organiza o fluxo: o resultado é igual ao de chamar cada função."""
+        caminho = self.preparar()
+        resultado = AnalisadorProgramacao(FormularioCSV(caminho), min_avaliacoes=1).analisar(tv_id="TV1")
+
+        avaliacoes = importar_avaliacoes(caminho).avaliacoes
+        indicadores = calcular_indicadores(filtrar_avaliacoes(avaliacoes, tv_id="TV1"))
+        recomendacao = gerar_recomendacao(indicadores, min_avaliacoes=1)
+
+        self.assertEqual(len(resultado.selecionadas), 2)
+        self.assertEqual(resultado.indicadores, indicadores)
+        self.assertEqual(resultado.recomendacao, recomendacao)
+
+    def test_s4_facade_exporta_os_dois_arquivos(self):
+        """exportar() da fachada grava o JSON e o CSV do resultado."""
+        analisador = AnalisadorProgramacao(FormularioCSV(self.preparar()), min_avaliacoes=1)
+        resultado = analisador.analisar()
+        destino_json = self.pasta / "relatorio.json"
+        destino_csv = self.pasta / "ranking.csv"
+        analisador.exportar(resultado, destino_json, destino_csv)
+        documento = json.loads(destino_json.read_text(encoding="utf-8"))
+        self.assertEqual(documento["recomendacao"]["conteudo"], "rock")
+        self.assertTrue(destino_csv.exists())
 
 
 if __name__ == "__main__":

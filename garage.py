@@ -496,6 +496,42 @@ def _montar_relatorio(indicadores, recomendacao):
     }
 
 # ---------------------------------------------------------------------------
+# Padrão Facade: um ponto único para rodar a análise inteira
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ResultadoAnalise:
+    importacao: ResultadoImportacao
+    selecionadas: list[Avaliacao]
+    indicadores: Indicadores
+    recomendacao: Recomendacao
+
+
+class AnalisadorProgramacao:
+    """Fachada do sistema: quem usa só precisa chamar analisar() e exportar()
+
+    Por dentro ela chama na ordem a fonte, o filtro, os indicadores e a recomendação"""
+
+    def __init__(self, fonte: FonteAvaliacoes, *, criterio: CriterioRanking | None = None,
+                 min_avaliacoes: int = 5):
+        self.fonte = fonte
+        self.criterio = criterio
+        self.min_avaliacoes = min_avaliacoes
+
+    def analisar(self, **filtros) -> ResultadoAnalise:
+        importacao = self.fonte.carregar()
+        selecionadas = filtrar_avaliacoes(importacao.avaliacoes, **filtros)
+        indicadores = calcular_indicadores(selecionadas)
+        recomendacao = gerar_recomendacao(
+            indicadores, min_avaliacoes=self.min_avaliacoes, criterio=self.criterio
+        )
+        return ResultadoAnalise(importacao, selecionadas, indicadores, recomendacao)
+
+    def exportar(self, resultado: ResultadoAnalise, caminho_json: str | Path, caminho_csv: str | Path):
+        exportar_relatorio(resultado.indicadores, resultado.recomendacao, caminho_json, caminho_csv)
+
+
+# ---------------------------------------------------------------------------
 # Execução pelo terminal (demonstração das histórias)
 # ---------------------------------------------------------------------------
 
@@ -535,69 +571,70 @@ def _descrever_recorte(args):
     return ", ".join(partes) if partes else "todas as respostas"
 
 
+def _mostrar_resultado(resultado, args, criterio):
+    #Mostra na tela o que a fachada devolveu
+    importacao = resultado.importacao
+    print(f"Respostas aceitas: {len(importacao.avaliacoes)} | linhas recusadas: {len(importacao.erros)}")
+    for erro in importacao.erros:
+        print(f"  - linha {erro.linha}: {erro.motivo}")
+
+    print(f"\nRecorte: {_descrever_recorte(args)}")
+    print(f"Respostas no recorte: {len(resultado.selecionadas)}\n")
+
+    indicadores = resultado.indicadores
+    if indicadores.conteudos:
+        print(f"{'Conteúdo':<12}{'Avaliações':>11}{'Média':>8}{'Aceitação':>11}{'Preferências':>14}")
+        for r in indicadores.conteudos:
+            votos = indicadores.preferencias.get(r.conteudo, 0)
+            print(f"{r.conteudo:<12}{r.qtd_avaliacoes:>11}{r.nota_media:>8.2f}"
+                  f"{r.taxa_aceitacao:>10.1f}%{votos:>14}")
+    else:
+        print("Nenhuma avaliação nesse recorte.")
+
+    recomendacao = resultado.recomendacao
+    print(f"\nRecomendação por {criterio.nome} (mínimo de {recomendacao.min_avaliacoes} avaliações): ", end="")
+    if recomendacao.status == "recomendado":
+        print(recomendacao.conteudo.upper())
+        ranking = "  ".join(f"{i}. {r.conteudo}" for i, r in enumerate(recomendacao.ranking, start=1))
+        print(f"Ranking: {ranking}")
+    else:
+        print("dados insuficientes, nenhum conteúdo atingiu o mínimo.")
+
+
 def main():
     args = _ler_argumentos()
     print("=== Garage Burger - análise da programação das TVs ===\n")
 
     try:
-        # HU01 - importar e validar (a fonte muda, o resto do sistema não)
+        #Se vier --programacao usa a pesquisa do Garage, senão usa o CSV do formulário
         if args.programacao:
             fonte = PesquisaGarageAdapter(args.arquivo, args.programacao)
             print(f"Pesquisa do Garage: {args.arquivo} | programação: {args.programacao}")
         else:
             fonte = FormularioCSV(args.arquivo)
             print(f"Arquivo: {args.arquivo}")
-        resultado = fonte.carregar()
-        print(f"Respostas aceitas: {len(resultado.avaliacoes)} | linhas recusadas: {len(resultado.erros)}")
-        for erro in resultado.erros:
-            print(f"  - linha {erro.linha}: {erro.motivo}")
+        criterio = CRITERIOS[args.criterio]()
 
-        # HU02 - filtrar o recorte
-        inicio = datetime.fromisoformat(args.inicio) if args.inicio else None
-        fim = datetime.fromisoformat(args.fim) if args.fim else None
-        selecionadas = filtrar_avaliacoes(
-            resultado.avaliacoes,
-            inicio=inicio,
-            fim=fim,
+        #Aqui a fachada faz tudo de uma vez: carrega, filtra, calcula e recomenda
+        analisador = AnalisadorProgramacao(fonte, criterio=criterio, min_avaliacoes=args.minimo)
+        resultado = analisador.analisar(
+            inicio=datetime.fromisoformat(args.inicio) if args.inicio else None,
+            fim=datetime.fromisoformat(args.fim) if args.fim else None,
             dia_semana=args.dia,
             hora_inicio=args.hora_inicio,
             hora_fim=args.hora_fim,
             tv_id=args.tv,
         )
-        print(f"\nRecorte: {_descrever_recorte(args)}")
-        print(f"Respostas no recorte: {len(selecionadas)}\n")
+        _mostrar_resultado(resultado, args, criterio)
 
-        # HU03 - indicadores
-        indicadores = calcular_indicadores(selecionadas)
-        if indicadores.conteudos:
-            print(f"{'Conteúdo':<12}{'Avaliações':>11}{'Média':>8}{'Aceitação':>11}{'Preferências':>14}")
-            for r in indicadores.conteudos:
-                votos = indicadores.preferencias.get(r.conteudo, 0)
-                print(f"{r.conteudo:<12}{r.qtd_avaliacoes:>11}{r.nota_media:>8.2f}"
-                      f"{r.taxa_aceitacao:>10.1f}%{votos:>14}")
-        else:
-            print("Nenhuma avaliação nesse recorte.")
-
-        # HU04 - recomendação
-        criterio = CRITERIOS[args.criterio]()
-        recomendacao = gerar_recomendacao(indicadores, min_avaliacoes=args.minimo, criterio=criterio)
-        print(f"\nRecomendação por {criterio.nome} (mínimo de {recomendacao.min_avaliacoes} avaliações): ", end="")
-        if recomendacao.status == "recomendado":
-            print(recomendacao.conteudo.upper())
-            ranking = "  ".join(f"{i}. {r.conteudo}" for i, r in enumerate(recomendacao.ranking, start=1))
-            print(f"Ranking: {ranking}")
-        else:
-            print("dados insuficientes, nenhum conteúdo atingiu o mínimo.")
-
-        # HU05 - exportar
         if args.saida:
             caminho_json = Path(args.saida + ".json")
             caminho_csv = Path(args.saida + ".csv")
-            exportar_relatorio(indicadores, recomendacao, caminho_json, caminho_csv)
+            analisador.exportar(resultado, caminho_json, caminho_csv)
             print(f"\nRelatório salvo em {caminho_json} e {caminho_csv}")
 
-    except FileNotFoundError:
-        print(f"Arquivo não encontrado: {args.arquivo}")
+    except FileNotFoundError as erro:
+        print(f"Arquivo não encontrado: {erro.filename}")
         raise SystemExit(1)
     except (ValueError, FileExistsError) as erro:
         print(f"\nErro: {erro}")
